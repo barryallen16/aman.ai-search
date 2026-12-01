@@ -1,86 +1,64 @@
 # aman.ai section search
 
-A full-text search over every section of [Aman's AI Journal](https://aman.ai), powered by
-[Meilisearch](https://www.meilisearch.com/), with a minimal dark frontend that can be
-hosted for free on GitHub Pages.
+Full-text search over every section of [Aman's AI Journal](https://aman.ai), powered by [Meilisearch](https://www.meilisearch.com/), with a single-file static frontend in [index.html](index.html).
 
-The crawler visits each URL in `aman-ai-links.txt` and splits every page into sections
-(one per heading). Each section becomes its own searchable document whose URL includes the
-anchor, so a result for "saliency maps" links straight to
-`https://aman.ai/cs231n/visualization/#saliency-maps--grabcut-segmentation-without-supervision`
-rather than just to the top of the page.
+The crawler visits each URL in `aman-ai-links.txt` and splits every page into heading sections.
+Each section becomes its own searchable document whose URL includes the anchor, so a result for "saliency maps" links straight to `https://aman.ai/cs231n/visualization/#saliency-maps--grabcut-segmentation-without-supervision`.
 
 ## How it works
 
 ```
-aman-ai-links.txt  ->  aman_spider.py (Scrapy)  ->  aman-ai-sections.jsonl
-                                                        |
-                                                        v
-frontend/ (HTML + CSS + JS)  <-  Meilisearch index "aman-ai"  <-  index_meilisearch.py
+fetch_sitemap.py -> sitemap.xml -> sitemap_links.py -> aman-ai-links.txt
+                                                            |
+                                                            v
+index.html <- Meilisearch index "aman-ai" <- index_meilisearch.py <- aman-ai-sections.jsonl <- aman_spider.py
 ```
 
-- `aman_spider.py` - Scrapy spider. Reads every link in `aman-ai-links.txt`, extracts the
-  page title plus each heading section (h2/h3/h4) with its text and anchor, and writes one
-  JSON line per section.
-- `aman-ai-sections.jsonl` - the crawl output (20,595 sections across 485 pages).
-  Each line is a document with `id`, `url` (deep link with anchor), `page_url`, `title`,
-  `section_title`, `level`, `section_path`, and `content`.
-- `index_meilisearch.py` - loads the JSONL into a Meilisearch index and creates a
-  search-only API key for the frontend. It only touches its own index and never modifies
-  any other index on the instance.
-- `frontend/` - static search page (HTML, CSS, plain JavaScript, no build step).
+- `fetch_sitemap.py` downloads `https://aman.ai/sitemap.xml` to `sitemap.xml`.
+- `sitemap_links.py` filters out non-HTML files, legal pages, redirects, and `_old` archive pages, then writes `aman-ai-links.txt`.
+- `aman_spider.py` crawls every link in `aman-ai-links.txt`, splits pages into `h2`-`h6` and intro sections, chunks sections over 4,000 characters, and writes `aman-ai-sections.jsonl` (26,563 sections across 481 pages).
+- `index_meilisearch.py` uploads `aman-ai-sections.jsonl` to the `aman-ai` Meilisearch index and creates or reuses a search-only API key scoped to that index.
+- `index.html` is the static search UI (HTML, Tailwind CDN, plain JavaScript).
 
 ## Re-running the crawl
 
 ```bash
-uv pip install --python .venv/Scripts/python.exe scrapy meilisearch
-.venv/Scripts/python -m scrapy runspider aman_spider.py -o aman-ai-sections.jsonl
+uv venv
+uv pip install --python .venv/Scripts/python.exe scrapy meilisearch requests
+.venv/Scripts/python.exe fetch_sitemap.py
+.venv/Scripts/python.exe sitemap_links.py
+.venv/Scripts/python.exe -m scrapy runspider aman_spider.py -O aman-ai-sections.jsonl
 ```
 
-The crawl skips non-HTML links (e.g. PDFs) and keeps the existing `-o` output overwritten
-on each run, so re-runs are idempotent.
+Use uppercase `-O` so Scrapy overwrites `aman-ai-sections.jsonl` instead of appending.
 
 ## Indexing into Meilisearch
 
-Point the script at your instance and pass an API key that can add documents and create
-keys (the master key works):
+Pass an API key that can update settings, write documents, and create keys:
 
 ```bash
 MEILISEARCH_URL=https://adhi.isroot.in \
 MEILISEARCH_KEY=your_master_key \
-.venv/Scripts/python index_meilisearch.py
+.venv/Scripts/python.exe index_meilisearch.py
 ```
 
-Defaults: index name `aman-ai`, host `https://adhi.isroot.in`. Override with the
-`MEILISEARCH_INDEX` / `MEILISEARCH_URL` / `MEILISEARCH_KEY` environment variables.
+Defaults are index `aman-ai` and host `https://adhi.isroot.in`.
+Override them with `MEILISEARCH_INDEX`, `MEILISEARCH_URL`, and `MEILISEARCH_KEY`.
 
-The script:
-
-1. configures searchable attributes (`title`, `section_title`, `section_path`, `content`)
-   and filterable attributes (`page_url`, `level`),
-2. wipes and reloads only the `aman-ai` index,
-3. creates a search-only API key scoped to that index and prints it.
+The script sets searchable attributes (`section_title`, `title`, `section_path`, `content`) and filterable attributes (`page_url`, `level`), clears and reloads only the `aman-ai` index, and prints a search-only key scoped to `aman-ai`.
 
 ## Configuring the frontend
 
-1. Open `frontend/script.js` and set the search key in the `SEARCH_KEY` constant to the
-   key printed by the indexing step. The host and index name are already set to
-   `https://adhi.isroot.in` and `aman-ai`.
-2. Push the three files in `frontend/` (index.html, style.css, script.js) to a repository.
-3. In the repository settings, enable GitHub Pages and deploy from the branch containing
-   the files (root folder). The page will be live at `https://<user>.github.io/<repo>/`.
+1. Open `index.html` and set `MEILI_KEY` to the search-only key printed by `index_meilisearch.py`.
+2. Serve `index.html` from any static host such as GitHub Pages.
 
-The search key is search-only and scoped to the `aman-ai` index, so it is safe to ship in
-public code. The instance must be reachable from the browser and answer CORS requests
-(this instance already does).
+The search key is scoped to search on `aman-ai` only, so it is safe to ship in public HTML.
 
 ## Usage
 
-- Type to search as you type. Results show the section title, the page it lives on, a
-  breadcrumb of parent sections, and a snippet with matches highlighted.
-- `Ctrl+K` (or `Cmd+K` on macOS) focuses the search box from anywhere.
-- `Up` / `Down` move through results, `Enter` opens the highlighted result, `Esc` clears.
-- Every result opens the exact section on aman.ai via its anchor link.
+Type to search as you type.
+Results show the section title, page title, parent heading breadcrumb, and a highlighted snippet.
+`Ctrl+K` (or `Cmd+K` on macOS) focuses the search box, and `Esc` blurs it.
 
 ## Search API example
 
@@ -89,4 +67,4 @@ curl -H "Authorization: Bearer <search-key>" \
   "https://adhi.isroot.in/indexes/aman-ai/search?q=saliency"
 ```
 
-Each hit's `url` field is the deep link to the section.
+Each hit's `url` field links straight to the section anchor.

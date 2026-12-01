@@ -18,8 +18,8 @@ Documents are uploaded in small batches (500 each) with retry and backoff,
 so a slow link or a busy server can recover automatically.
 
 After indexing, a search-only key scoped to this index is printed; paste it
-into frontend/script.js so the public site can search without exposing the
-master key.
+into index.html (MEILI_KEY) so the public site can search without exposing the
+master key. Re-runs reuse an existing key instead of creating duplicates.
 """
 
 import json
@@ -41,10 +41,9 @@ BATCH_SIZE = 500
 TASK_TIMEOUT_S = 600
 MAX_RETRIES = 3
 
-SEARCHABLE_ATTRIBUTES = ["title", "section_title", "section_path", "content"]
+SEARCHABLE_ATTRIBUTES = ["section_title", "title", "section_path", "content"]
 FILTERABLE_ATTRIBUTES = ["page_url", "level"]
 
-# Build a session with automatic retries for connection/timeout errors.
 _session = requests.Session()
 _retry = Retry(
     total=5,
@@ -94,7 +93,7 @@ def main() -> int:
     if not os.path.exists(DATA_FILE):
         print(
             f"ERROR: {DATA_FILE} not found. Run the spider first:\n"
-            f"  .venv/Scripts/python -m scrapy runspider aman_spider.py -o {DATA_FILE}",
+            f"  .venv/Scripts/python -m scrapy runspider aman_spider.py -O {DATA_FILE}",
             file=sys.stderr,
         )
         return 1
@@ -107,7 +106,6 @@ def main() -> int:
                 docs.append(json.loads(line))
     print(f"Loaded {len(docs)} documents from {DATA_FILE}")
 
-    # 1. Create index if it doesn't exist, then set settings.
     try:
         api("GET", f"/indexes/{INDEX_NAME}")
         print(f"Index '{INDEX_NAME}' already exists.")
@@ -115,18 +113,17 @@ def main() -> int:
         api("POST", "/indexes", body={"uid": INDEX_NAME, "primaryKey": "id"})
         print(f"Created index '{INDEX_NAME}'.")
 
-    api("PATCH", f"/indexes/{INDEX_NAME}/settings", body={
+    task = api("PATCH", f"/indexes/{INDEX_NAME}/settings", body={
         "searchableAttributes": SEARCHABLE_ATTRIBUTES,
         "filterableAttributes": FILTERABLE_ATTRIBUTES,
     })
+    wait_for_task(task["taskUid"])
     print("Settings applied.")
 
-    # 2. Wipe this index only, then reload (idempotent re-runs).
     task = api("DELETE", f"/indexes/{INDEX_NAME}/documents")
     wait_for_task(task["taskUid"])
     print(f"Cleared existing documents in '{INDEX_NAME}'.")
 
-    # 3. Upload in small batches with per-batch retries.
     total = len(docs)
     failed_batches = []
     for i in range(0, total, BATCH_SIZE):
@@ -159,15 +156,26 @@ def main() -> int:
     print(f"  searchable: {SEARCHABLE_ATTRIBUTES}")
     print(f"  filterable: {FILTERABLE_ATTRIBUTES}")
 
-    # 4. Search-only key for the public frontend, scoped to this index.
     try:
-        key = api("POST", "/keys", body={
-            "name": "aman-ai frontend search (public)",
-            "actions": ["search"],
-            "indexes": [INDEX_NAME],
-            "expiresAt": None,
-        })
-        print("\nFrontend search key (paste into frontend/script.js, SEARCH_KEY constant):")
+        existing = api("GET", "/keys?limit=100").get("results", [])
+        key = next(
+            (
+                k for k in existing
+                if k.get("actions") == ["search"] and k.get("indexes") == [INDEX_NAME]
+            ),
+            None,
+        )
+        if key is None:
+            key = api("POST", "/keys", body={
+                "name": "aman-ai frontend search (public)",
+                "actions": ["search"],
+                "indexes": [INDEX_NAME],
+                "expiresAt": None,
+            })
+            print("\nCreated a new search-only key.")
+        else:
+            print("\nReusing the existing search-only key.")
+        print("Frontend search key (paste into index.html, MEILI_KEY constant):")
         print("  " + key["key"])
         print("  This key can ONLY search this index - safe to ship in public code.")
     except RuntimeError as exc:

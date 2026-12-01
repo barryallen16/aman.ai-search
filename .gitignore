@@ -1,2 +1,6 @@
 .venv
 __pycache__
+aman-ai-sections.jsonl
+sitemap.xml
+crawl_run.txt
+index_output.txt
